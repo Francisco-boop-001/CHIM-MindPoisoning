@@ -58,8 +58,7 @@ PROMPT;
         if ($text === '' || strlen($text) > self::MAX_TEXT_BYTES || preg_match('//u', $text) !== 1) {
             return;
         }
-        $playthrough = $this->context->core()->playthrough();
-        if ($playthrough === null || $playthrough['id'] !== $event->playthroughId) {
+        if (!$this->lineStands($event)) {
             return;
         }
 
@@ -100,10 +99,8 @@ PROMPT;
         }
 
         $listeners = [$listenerId => 'addressed'];
-        $overhearers = array_values(array_diff(array_unique($present), [$listenerId, (int) $speakerId]));
-        if (!$speakerIsPlayer && $this->context->setting('overhearing_enabled') === true
-            && $overhearers !== [] && count($overhearers) <= self::MAX_OVERHEARERS) {
-            foreach ($overhearers as $id) {
+        if (!$speakerIsPlayer && $this->context->setting('overhearing_enabled') === true) {
+            foreach (array_diff(array_unique($present), [$listenerId, (int) $speakerId]) as $id) {
                 $listeners[$id] = 'overheard';
             }
         }
@@ -117,6 +114,11 @@ PROMPT;
                 continue;
             }
             $recipients[$id] = ['profile' => $profile, 'role' => $role, 'subjects' => $subjects];
+        }
+        // As in CHIM (Legacy), more than four eligible overhearers leaves only the addressed listener.
+        $overheard = array_filter($recipients, static fn (array $recipient): bool => $recipient['role'] === 'overheard');
+        if (count($overheard) > self::MAX_OVERHEARERS) {
+            $recipients = array_diff_key($recipients, $overheard);
         }
         $recipients = $this->claim($event, $recipients, $speakerIsPlayer, $speakerId, $speakerName);
         if ($recipients === []) {
@@ -238,7 +240,15 @@ PROMPT;
                     'type_to' => $judgment['type_to'],
                 ];
             }
-            $results = $this->opinions->apply($id, $changes, $event->gamets, $event->eventId);
+            // A save during the model call makes the first write stale; a load that discarded this line ends it.
+            $results = null;
+            for ($attempt = 0; $attempt < 2 && $results === null; $attempt++) {
+                if (!$this->lineStands($event)) {
+                    $this->finish($event->eventId, [$id], 'failed', 'line_rewound', []);
+                    continue 2;
+                }
+                $results = $this->opinions->apply($id, $changes, $event->gamets, $event->eventId);
+            }
             if ($results === null) {
                 $this->finish($event->eventId, [$id], 'failed', 'npc_data_stale', []);
                 continue;
@@ -259,6 +269,17 @@ PROMPT;
             $this->finish($event->eventId, [$id], $status, null, $rows);
             $this->context->log(Logger::INFO, "Event {$event->eventId}: listener {$id} ({$recipient['role']}) {$status}, " . count($rows) . ' subject(s).');
         }
+    }
+
+    /**
+     * Tells whether the line still belongs to the active playthrough. Loading an earlier save discards later lines,
+     * but their queued events may still arrive.
+     */
+    private function lineStands(GameEventRecordedEvent $event): bool
+    {
+        $playthrough = $this->context->core()->playthrough();
+
+        return $playthrough !== null && $playthrough['id'] === $event->playthroughId && $playthrough['gamets'] >= $event->gamets;
     }
 
     /**

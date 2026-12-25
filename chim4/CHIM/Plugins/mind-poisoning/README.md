@@ -43,7 +43,7 @@ The model gets the same strict rules as CHIM (Legacy): only names found in the l
 |---|---|
 | `prerequest.php` `_speech` acknowledgement and `postrequest.php` Player input | `dialogue.line.spoken`, run in the plugin-events worker, so the game never waits on the model |
 | Core relationship map (`aff`, `type`) | The plugin's own data on each NPC (`npcData`), which follows saves |
-| Plugin ledger, INIT fence and restore policy | `npcData` rewinds with saves; the `evaluations` table is rewound on `save.loaded` and keyed by event and listener, so a line is never judged twice |
+| Plugin ledger, INIT fence and restore policy | `npcData` rewinds with saves; the `evaluations` table is rewound on `save.loaded` and keyed by event and listener, so a line is never judged twice. A queued line that a load discarded is not applied |
 | `openrouterjson` connector only | Any chat connector, through the **Judgment Model** setting |
 | `data/mind_poisoning.json` pause file | **Evaluate Gossip** setting |
 | `chimSetGeneralSetting` overhearing switch | **Include Overhearing NPCs** setting |
