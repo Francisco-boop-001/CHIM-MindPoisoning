@@ -3,11 +3,12 @@
   "id": "mind-poisoning",
   "name": "Mind Poisoning",
   "version": "0.1.0",
-  "description": "BETA CANDIDATE port of Mind Poisoning 0.1.32: gossip, praise and slander that NPCs hear can change how the listener feels about the person discussed. Opinions follow saves and show in that NPC's prompts.",
+  "description": "BETA CANDIDATE port of Mind Poisoning 0.1.32: gossip, praise and slander that NPCs hear can change how the listener feels about the person discussed. Opinions follow saves and show in that NPC's prompts. Offers reflection, written-evidence and opinion services to other plugins.",
   "authors": [{"name": "Francisco Estaba", "url": "https://github.com/Francisco-boop-001"}],
   "homepage": "https://github.com/Francisco-boop-001/CHIM-MindPoisoning",
 
   "api": "^1.0",
+  "suggests": {"chim-sealed-fates": "*"},
 
   "entry": "MindPoisoning\\MindPoisoningPlugin",
   "autoload": {"psr-4": {"MindPoisoning\\": "src/"}},
@@ -80,6 +81,10 @@
       "group": "Opinions",
       "visible_if": {"setting": "show_in_prompts", "equals": true}
     }
+  },
+
+  "workers": {
+    "evaluate": {"interval_seconds": 30}
   },
 
   "page": {"title": "Mind Poisoning", "url": "web/index.php", "icon": "🦙"},

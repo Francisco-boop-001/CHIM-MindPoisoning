@@ -18,10 +18,16 @@ use Chim\Managers\PluginManager\Api\PluginRoute;
  * Mind Poisoning for CHIM: heard gossip changes the listener's opinion of the person discussed.
  *
  * Opinions live in each NPC's plugin data (OpinionStore), so they follow saves. The evaluations table is the
- * read-only history the page shows; it is rewound on save.loaded.
+ * read-only history the page shows; it is rewound on save.loaded. Other plugins use the reflection, written_evidence
+ * and opinions services (SERVICES.md); the evaluate worker judges what they submit.
  */
 final class MindPoisoningPlugin implements PluginInterface
 {
+    // The plugin's tables that hold rows of one playthrough.
+    private const TABLES = ['evaluations', 'reflection_lines', 'written_documents'];
+    public const SOURCES = ['player', 'npc', 'reflection', 'written'];
+    public const STATUSES = ['pending', 'running', 'applied', 'unchanged', 'skipped', 'invalid', 'failed'];
+
     /**
      * Attaches every handler. register() runs once per PHP process and must not read the database.
      */
@@ -30,14 +36,28 @@ final class MindPoisoningPlugin implements PluginInterface
         $context = $registrar->context();
 
         $registrar->on(Hooks::DIALOGUE_LINE_SPOKEN, static fn (GameEventRecordedEvent $event) => (new GossipJudge($context))->handle($event));
+        $registrar->service('reflection', new ReflectionService($context));
+        $registrar->service('written_evidence', new WrittenEvidenceService($context));
+        $registrar->service('opinions', new OpinionsService($context));
+        $registrar->worker(new EvaluateWorker($context));
         $registrar->promptSection('mind_poisoning_opinions', static fn (ContextSectionsPayload $turn): array => self::promptLines($context, $turn), after: 'character');
         $registrar->on(Hooks::SAVE_LOADED, static fn (SaveEvent $save) => self::forgetFuture($context, $save));
-        $registrar->on(Hooks::PLAYTHROUGH_DELETED, static fn (PlaythroughDeletedEvent $deleted) => $context->database()->execute(
-            'DELETE FROM ' . $context->database()->table('evaluations') . ' WHERE playthrough_id = ?',
-            [$deleted->playthroughId],
-        ));
+        $registrar->on(Hooks::PLAYTHROUGH_DELETED, static function (PlaythroughDeletedEvent $deleted) use ($context): void {
+            $database = $context->database();
+            foreach (self::TABLES as $table) {
+                $database->execute('DELETE FROM ' . $database->table($table) . ' WHERE playthrough_id = ?', [$deleted->playthroughId]);
+            }
+        });
         $registrar->route('GET', 'interactions', static fn (PluginRoute $route) => new ApiResponse(200, [
-            'interactions' => self::recent($context, (int) ($route->query['limit'] ?? 50), (int) ($route->query['listener'] ?? 0)),
+            'interactions' => self::recent($context, (int) ($route->query['limit'] ?? 50), (int) ($route->query['listener'] ?? 0), self::filters($route->query)),
+        ]));
+        // The diagnostic export: the page's fixed fields for up to 1,000 rows, without dialogue or letter text.
+        $registrar->route('GET', 'export', static fn (PluginRoute $route) => new ApiResponse(200, [
+            'plugin' => 'mind-poisoning',
+            'version' => $context->version(),
+            'playthrough_id' => $context->core()->playthrough()['id'] ?? null,
+            'filters' => self::filters($route->query),
+            'interactions' => self::recent($context, 1000, (int) ($route->query['listener'] ?? 0), self::filters($route->query)),
         ]));
         $registrar->route('GET', 'opinions/{characterId}', static fn (PluginRoute $route) => new ApiResponse(200, [
             'opinions' => (new OpinionStore($context))->opinionsOf((int) $route->parameters['characterId']),
@@ -79,30 +99,68 @@ final class MindPoisoningPlugin implements PluginInterface
     private static function forgetFuture(PluginContext $context, SaveEvent $save): void
     {
         $database = $context->database();
-        $database->execute(
-            'DELETE FROM ' . $database->table('evaluations') . ' WHERE playthrough_id = ? AND gamets > ?',
-            [$save->playthroughId, $save->gamets],
-        );
+        foreach (self::TABLES as $table) {
+            $database->execute(
+                'DELETE FROM ' . $database->table($table) . ' WHERE playthrough_id = ? AND gamets > ?',
+                [$save->playthroughId, $save->gamets],
+            );
+        }
     }
 
     /**
-     * Returns the newest evaluations of the active playthrough, optionally of one listener, for the route and pages.
+     * Reads the page and export filters from a query: q (a name), status and source, each checked against its list.
      *
+     * @param array<string, mixed> $query
+     * @return array{q: string, status: string, source: string}
+     */
+    public static function filters(array $query): array
+    {
+        $q = is_string($query['q'] ?? null) && preg_match('//u', $query['q']) === 1 ? mb_substr(trim($query['q']), 0, 64, 'UTF-8') : '';
+        $status = in_array($query['status'] ?? null, self::STATUSES, true) ? $query['status'] : '';
+        $source = in_array($query['source'] ?? null, self::SOURCES, true) ? $query['source'] : '';
+
+        return ['q' => $q, 'status' => $status, 'source' => $source];
+    }
+
+    /**
+     * Returns the newest evaluations of the active playthrough, optionally of one listener and filtered, for the
+     * routes and pages. q matches the speaker, the listener or a judged person by name, without case.
+     *
+     * @param array{q: string, status: string, source: string}|null $filters
      * @return list<array<string, mixed>>
      */
-    public static function recent(PluginContext $context, int $limit, int $listenerId = 0): array
+    public static function recent(PluginContext $context, int $limit, int $listenerId = 0, ?array $filters = null): array
     {
         $playthrough = $context->core()->playthrough();
         if ($playthrough === null) {
             return [];
         }
+        $where = ['playthrough_id = ?'];
+        $parameters = [$playthrough['id']];
+        if ($listenerId > 0) {
+            $where[] = 'listener_id = ?';
+            $parameters[] = $listenerId;
+        }
+        if (($filters['status'] ?? '') !== '') {
+            $where[] = 'status = ?';
+            $parameters[] = $filters['status'];
+        }
+        if (($filters['source'] ?? '') !== '') {
+            $where[] = 'source_kind = ?';
+            $parameters[] = $filters['source'];
+        }
+        if (($filters['q'] ?? '') !== '') {
+            $where[] = "(speaker_name ILIKE ? OR listener_name ILIKE ? OR EXISTS (SELECT 1 FROM jsonb_array_elements(judgments) j WHERE j->>'subject_name' ILIKE ?))";
+            $like = '%' . addcslashes($filters['q'], '%_\\') . '%';
+            array_push($parameters, $like, $like, $like);
+        }
         $database = $context->database();
         $rows = $database->fetchAll(
-            'SELECT event_id, listener_id, gamets, source_kind, speaker_name, listener_name, listener_role, status, reason, judgments, created_at'
+            'SELECT event_id, listener_id, gamets, source_kind, speaker_name, listener_name, listener_role, status, reason, ref, judgments, created_at'
                 . ' FROM ' . $database->table('evaluations')
-                . ' WHERE playthrough_id = ?' . ($listenerId > 0 ? ' AND listener_id = ?' : '')
-                . ' ORDER BY gamets DESC, event_id DESC LIMIT ' . max(1, min($limit, 200)),
-            $listenerId > 0 ? [$playthrough['id'], $listenerId] : [$playthrough['id']],
+                . ' WHERE ' . implode(' AND ', $where)
+                . ' ORDER BY gamets DESC, event_id DESC LIMIT ' . max(1, min($limit, 1000)),
+            $parameters,
         );
 
         return array_map(static function (array $row): array {

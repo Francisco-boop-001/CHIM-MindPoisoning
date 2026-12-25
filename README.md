@@ -87,7 +87,7 @@ An optional Mind Poisoning port for the new CHIM plugin system (CHIM 4.0.0 Beta)
 - **CHIM:** install the contents of `chim4/` (`CHIM/Plugins/mind-poisoning/`) as one MO2 or Vortex mod. CHIM uploads and enables it when Skyrim connects. Settings are in CHIM menu > **Plugins** or on the server's **Server Plugins** page.
 - **CHIM (Legacy):** unchanged. Use the releases and install routes above.
 
-Pick the one that matches your server; the two packages are not interchangeable. The port covers player and NPC gossip, optional overhearing, relationship types and a read-only page. Intimacy arrangements and the companion APIs are not ported yet; the [port README](chim4/CHIM/Plugins/mind-poisoning/README.md) lists the differences. The llama has been informed and is pretending not to care.
+Pick the one that matches your server; the two packages are not interchangeable. The port covers player and NPC gossip, optional overhearing, relationship types, a read-only page with search and export, and Private Conversation reflections and Sealed Fates letters through CHIM plugin services. Intimacy arrangements are not ported; the [port README](chim4/CHIM/Plugins/mind-poisoning/README.md) lists the differences. The llama has been informed and is pretending not to care.
 
 ## Support
 

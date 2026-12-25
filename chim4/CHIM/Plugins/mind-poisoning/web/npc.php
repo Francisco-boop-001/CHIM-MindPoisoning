@@ -43,7 +43,7 @@ $rows = MindPoisoningPlugin::recent($context, 20, $characterId);
         </tbody>
     </table>
     <?php if ($rows !== []): ?>
-        <h3>Recent Lines Heard</h3>
+        <h3>Recent Judgments</h3>
         <ul>
         <?php foreach ($rows as $row): ?>
             <li><?= $h((string) $row['speaker_name']) ?>, <?= $h((string) $row['status']) ?>:
