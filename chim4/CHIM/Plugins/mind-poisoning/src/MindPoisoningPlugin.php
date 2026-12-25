@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace MindPoisoning;
 
+use Chim\Lib\Logger;
 use Chim\Managers\PluginManager\Api\Hooks;
 use Chim\Managers\PluginManager\Api\Payload\ApiResponse;
 use Chim\Managers\PluginManager\Api\Payload\ContextSectionsPayload;
@@ -13,6 +14,7 @@ use Chim\Managers\PluginManager\Api\PluginContext;
 use Chim\Managers\PluginManager\Api\PluginInterface;
 use Chim\Managers\PluginManager\Api\PluginRegistrar;
 use Chim\Managers\PluginManager\Api\PluginRoute;
+use Throwable;
 
 /**
  * Mind Poisoning for CHIM: heard gossip changes the listener's opinion of the person discussed.
@@ -96,6 +98,12 @@ final class MindPoisoningPlugin implements PluginInterface
 
     /**
      * Deletes the evaluations a loaded save made untrue. The opinions themselves rewind with the NPC data.
+     *
+     * Two kinds go: rows after the save's game time, and applied rows whose opinion write the loaded save does not
+     * hold. The second kind is a judgment a worker wrote after the save was made, although its line or submit came
+     * before it. Each NPC's data keeps the numbers of its newest writes (OpinionStore::apply()), so such a row's
+     * number is missing from the restored data. Without its row the page, the export and later judgments no longer
+     * count a change the NPC does not hold, and the reflection or letter can be submitted again.
      */
     private static function forgetFuture(PluginContext $context, SaveEvent $save): void
     {
@@ -105,6 +113,43 @@ final class MindPoisoningPlugin implements PluginInterface
                 'DELETE FROM ' . $database->table($table) . ' WHERE playthrough_id = ? AND gamets > ?',
                 [$save->playthroughId, $save->gamets],
             );
+        }
+
+        $evaluations = $database->table('evaluations');
+        try {
+            // core_npc.plugins_data holds each plugin's npcData entry; plugin SQL may read it. One statement keeps
+            // this quick, because the game waits on save.loaded.
+            $lost = $database->fetchAll(
+                'WITH ledger AS (SELECT n.character_id, CASE WHEN jsonb_typeof(n.plugins_data -> CAST(? AS text) -> \'writes\') = \'array\''
+                    . ' THEN n.plugins_data -> CAST(? AS text) -> \'writes\' ELSE CAST(\'[]\' AS jsonb) END AS writes FROM core_npc n'
+                    . " WHERE n.character_id IN (SELECT listener_id FROM {$evaluations} WHERE playthrough_id = ? AND status = 'applied' AND write_seq IS NOT NULL))"
+                    . " DELETE FROM {$evaluations} e USING ledger l"
+                    . " WHERE e.playthrough_id = ? AND e.status = 'applied' AND e.write_seq IS NOT NULL AND l.character_id = e.listener_id"
+                    . ' AND NOT l.writes @> jsonb_build_array(e.write_seq)'
+                    . ' AND (jsonb_array_length(l.writes) < ' . OpinionStore::WRITE_LEDGER
+                    . ' OR e.write_seq > (SELECT min(CAST(w AS bigint)) FROM jsonb_array_elements_text(l.writes) w))'
+                    . ' RETURNING e.event_id, e.listener_id, e.source_kind',
+                [$context->id(), $context->id(), $save->playthroughId, $save->playthroughId],
+            );
+        } catch (Throwable $error) {
+            $context->log(Logger::WARN, 'Could not compare the opinion writes with the loaded save (' . $error::class . ').');
+            return;
+        }
+        foreach ($lost as $row) {
+            if ($row['source_kind'] === 'reflection') {
+                $database->execute(
+                    'DELETE FROM ' . $database->table('reflection_lines') . ' WHERE playthrough_id = ? AND actor_id = ? AND final_event_id = ?',
+                    [$save->playthroughId, $row['listener_id'], $row['event_id']],
+                );
+            } elseif ($row['source_kind'] === 'written') {
+                $database->execute(
+                    'DELETE FROM ' . $database->table('written_documents') . ' WHERE playthrough_id = ? AND event_id = ? AND recipient_id = ?',
+                    [$save->playthroughId, $row['event_id'], $row['listener_id']],
+                );
+            }
+        }
+        if ($lost !== []) {
+            $context->log(Logger::INFO, count($lost) . ' judgment(s) written after the loaded save was made were removed from the history.');
         }
     }
 

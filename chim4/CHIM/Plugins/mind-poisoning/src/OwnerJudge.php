@@ -89,17 +89,18 @@ PROMPT;
     }
 
     /**
-     * Ends a job: its status, reason and judgments, and drops the work it held (a letter body, the line hashes).
+     * Ends a job: its status, reason, judgments and opinion write number (from OpinionStore::apply(), or null), and
+     * drops the work it held (a letter body, the line hashes).
      *
      * @param list<array<string, mixed>> $judgments
      */
-    public function finish(int $id, string $status, ?string $reason, array $judgments): void
+    public function finish(int $id, string $status, ?string $reason, array $judgments, ?int $write = null): void
     {
         $database = $this->context->database();
         $database->execute(
             'UPDATE ' . $database->table('evaluations')
-                . ' SET status = ?, reason = ?, judgments = CAST(? AS jsonb), job = NULL, updated_at = now() WHERE id = ?',
-            [$status, $reason, json_encode($judgments, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $id],
+                . ' SET status = ?, reason = ?, judgments = CAST(? AS jsonb), write_seq = ?, job = NULL, updated_at = now() WHERE id = ?',
+            [$status, $reason, json_encode($judgments, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $write, $id],
         );
     }
 
@@ -136,10 +137,6 @@ PROMPT;
         $text = implode(' ', $texts);
         if ($text === '' || strlen($text) > ReflectionService::MAX_TEXT_BYTES || mb_strlen($text, 'UTF-8') > ReflectionService::MAX_TEXT_CODEPOINTS) {
             $this->finish($id, 'invalid', 'too_large', []);
-            return;
-        }
-        if (max($lineIds) > $playthrough['gamets']) {
-            $this->finish($id, 'skipped', 'line_rewound', []);
             return;
         }
         $playerName = (string) $this->context->core()->player()->summary()['name'];
@@ -202,10 +199,6 @@ PROMPT;
         );
         if ($exposure === null || $present === []) {
             $this->finish($id, 'invalid', 'source_unmatched', []);
-            return;
-        }
-        if ($exposure['gamets'] > $playthrough['gamets']) {
-            $this->finish($id, 'skipped', 'line_rewound', []);
             return;
         }
         $body = (string) $envelope['body'];
@@ -376,22 +369,22 @@ PROMPT;
         foreach ($parsed as $token => $judgment) {
             $changes[] = ['subject' => $token, 'name' => $subjects[$token]['name'], 'delta' => $judgment['delta'], 'type_to' => $judgment['type_to']];
         }
-        $results = null;
-        for ($attempt = 0; $attempt < 2 && $results === null; $attempt++) {
+        $applied = null;
+        for ($attempt = 0; $attempt < 2 && $applied === null; $attempt++) {
             $now = $this->context->core()->playthrough();
             if ($now === null || $now['id'] !== $playthroughId || !$stands($now)) {
                 $this->finish($id, 'skipped', 'line_rewound', []);
                 return;
             }
-            $results = $this->opinions->apply($ownerId, $changes, (int) $row['gamets'], (int) $row['event_id']);
+            $applied = $this->opinions->apply($ownerId, $changes, (int) $row['gamets'], (int) $row['event_id']);
         }
-        if ($results === null) {
+        if ($applied === null) {
             $this->finish($id, 'failed', 'npc_data_stale', []);
             return;
         }
         $rows = [];
         $changed = false;
-        foreach ($results as $result) {
+        foreach ($applied['results'] as $result) {
             $judgment = $parsed[$result['subject']];
             $changed = $changed || $result['after'] !== $result['before'] || $result['type_to'] !== $result['type_from'];
             $rows[] = $result + [
@@ -402,7 +395,7 @@ PROMPT;
             ];
         }
         $status = $changed ? 'applied' : 'unchanged';
-        $this->finish($id, $status, null, $rows);
+        $this->finish($id, $status, null, $rows, $applied['write']);
         $this->context->log(Logger::INFO, "Job {$id} ({$kind}): owner {$ownerId} {$status}, " . count($rows) . ' subject(s).');
     }
 }

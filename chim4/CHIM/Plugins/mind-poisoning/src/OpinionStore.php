@@ -31,6 +31,8 @@ final class OpinionStore
     ];
     // Keeps one NPC's entry well under the 64 KiB plugin data limit.
     private const MAX_SUBJECTS = 256;
+    // How many of the NPC's newest write numbers its data keeps (see MindPoisoningPlugin::forgetFuture()).
+    public const WRITE_LEDGER = 32;
 
     public function __construct(private readonly PluginContext $context)
     {
@@ -62,8 +64,12 @@ final class OpinionStore
     /**
      * Applies validated judgments to one owner and returns what changed, or null when a save or load made the read stale.
      *
+     * A write that changes something takes a number from the opinion_writes sequence and keeps it in the owner's data
+     * (the newest WRITE_LEDGER numbers). The caller stores it on the evaluation row, so a load can find the rows whose
+     * write the loaded save does not hold. write is null when nothing changed.
+     *
      * @param list<array{subject: string, name: string, delta: int, type_to: string|null}> $changes
-     * @return list<array<string, mixed>>|null
+     * @return array{write: int|null, results: list<array<string, mixed>>}|null
      */
     public function apply(int $ownerId, array $changes, int $gamets, int $eventId): ?array
     {
@@ -107,15 +113,18 @@ final class OpinionStore
                 $changed = true;
             }
             if (!$changed) {
-                return $results;
+                return ['write' => null, 'results' => $results];
             }
             if (count($opinions) > self::MAX_SUBJECTS) {
                 uasort($opinions, static fn (array $a, array $b): int => $b['updated_gamets'] <=> $a['updated_gamets']);
                 $opinions = array_slice($opinions, 0, self::MAX_SUBJECTS, true);
             }
             $data['opinions'] = $opinions;
+            $write = (int) $database->fetchOne('SELECT nextval(CAST(? AS regclass)) AS n', [$database->table('opinion_writes')])['n'];
+            $writes = array_values(array_filter(is_array($data['writes'] ?? null) ? $data['writes'] : [], 'is_int'));
+            $data['writes'] = array_slice([...$writes, $write], -self::WRITE_LEDGER);
 
-            return $this->context->setNpcData($ownerId, $data) ? $results : null;
+            return $this->context->setNpcData($ownerId, $data) ? ['write' => $write, 'results' => $results] : null;
         });
     }
 

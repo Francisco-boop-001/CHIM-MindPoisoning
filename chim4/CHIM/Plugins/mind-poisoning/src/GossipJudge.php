@@ -140,7 +140,8 @@ PROMPT;
         try {
             $this->judge($event, $recipients, $text, $speakerIsPlayer, $speakerProfile, $speakerName, $playerName);
         } catch (Throwable $error) {
-            // Never rethrow: a retry would find the claim anyway, and repeated throws switch the plugin off.
+            // Never rethrow: a retry would find the claim anyway, and repeated throws switch the plugin off. finish()
+            // changes only rows still pending, so a listener already applied keeps its result.
             $this->finish($event->eventId, array_keys($recipients), 'failed', 'runtime_failed', []);
             $this->context->log(Logger::WARN, "Event {$event->eventId}: judgment failed (" . $error::class . ').');
         }
@@ -264,21 +265,21 @@ PROMPT;
                 continue;
             }
             // A save during the model call makes the first write stale; a load that discarded this line ends it.
-            $results = null;
-            for ($attempt = 0; $attempt < 2 && $results === null; $attempt++) {
+            $applied = null;
+            for ($attempt = 0; $attempt < 2 && $applied === null; $attempt++) {
                 if (!$this->lineStands($event)) {
                     $this->finish($event->eventId, [$id], 'failed', 'line_rewound', []);
                     continue 2;
                 }
-                $results = $this->opinions->apply($id, $changes, $event->gamets, $event->eventId);
+                $applied = $this->opinions->apply($id, $changes, $event->gamets, $event->eventId);
             }
-            if ($results === null) {
+            if ($applied === null) {
                 $this->finish($event->eventId, [$id], 'failed', 'npc_data_stale', []);
                 continue;
             }
             $rows = [];
             $changed = false;
-            foreach ($results as $result) {
+            foreach ($applied['results'] as $result) {
                 $judgment = $parsed[$id][$result['subject']];
                 $changed = $changed || $result['after'] !== $result['before'] || $result['type_to'] !== $result['type_from'];
                 $rows[] = $result + [
@@ -289,7 +290,7 @@ PROMPT;
                 ];
             }
             $status = $changed ? 'applied' : 'unchanged';
-            $this->finish($event->eventId, [$id], $status, null, $rows);
+            $this->finish($event->eventId, [$id], $status, null, $rows, $applied['write']);
             $this->context->log(Logger::INFO, "Event {$event->eventId}: listener {$id} ({$recipient['role']}) {$status}, " . count($rows) . ' subject(s).');
         }
     }
@@ -334,19 +335,21 @@ PROMPT;
     }
 
     /**
-     * Records how the judgment of some listeners ended.
+     * Records how the judgment of some listeners ended. Only rows still pending change, so a listener already
+     * finished keeps its result. $write is the opinion write's number from OpinionStore::apply(), or null.
      *
      * @param list<int> $listenerIds
      * @param list<array<string, mixed>> $judgments
      */
-    private function finish(int $eventId, array $listenerIds, string $status, ?string $reason, array $judgments): void
+    private function finish(int $eventId, array $listenerIds, string $status, ?string $reason, array $judgments, ?int $write = null): void
     {
         $database = $this->context->database();
         foreach ($listenerIds as $id) {
             $database->execute(
                 'UPDATE ' . $database->table('evaluations')
-                    . ' SET status = ?, reason = ?, judgments = CAST(? AS jsonb), updated_at = now() WHERE event_id = ? AND listener_id = ?',
-                [$status, $reason, json_encode($judgments, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $eventId, $id],
+                    . ' SET status = ?, reason = ?, judgments = CAST(? AS jsonb), write_seq = ?, updated_at = now()'
+                    . " WHERE event_id = ? AND listener_id = ? AND status = 'pending'",
+                [$status, $reason, json_encode($judgments, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $write, $eventId, $id],
             );
         }
     }

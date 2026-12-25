@@ -6,11 +6,14 @@ Gossip can change how an NPC feels about the person being discussed. When the pl
 
 ## Install
 
-1. Copy the `chim4` folder's contents (`CHIM/Plugins/mind-poisoning/`) into one MO2 or Vortex mod and enable it. There is no ESP, Papyrus or SKSE part.
-2. Start Skyrim with CHIM connected. CHIM uploads the plugin, creates its tables and turns it on.
-3. Change settings in game under CHIM menu > **Plugins**, or on the server's **Server Plugins** page.
+No release contains the CHIM build yet, so there is no CHIM download zip. Until one ships, install it from this repository's files:
 
-Do not install the CHIM (Legacy) `mind_poisoning` package on a CHIM server; it is a different plugin system.
+1. Get the repository's files, for example with GitHub's **Code** > **Download ZIP**. Use only its `chim4` folder.
+2. Put the `chim4` folder's contents (`CHIM/Plugins/mind-poisoning/`) into one MO2 or Vortex mod and enable it. There is no ESP, Papyrus or SKSE part.
+3. Start Skyrim with CHIM connected. CHIM uploads the plugin, creates its tables and turns it on.
+4. Change settings in game under CHIM menu > **Plugins**, or on the server's **Server Plugins** page.
+
+Do not install the CHIM (Legacy) `mind_poisoning` package on a CHIM server; it is a different plugin system. Until a release ships the CHIM build, CHIM's **Server Plugins** page may show the newest CHIM (Legacy) release as this plugin's latest version. Those release files are for CHIM (Legacy); keep using the `chim4` folder.
 
 ## What it does
 
@@ -62,7 +65,7 @@ Other plugins list `"suggests": {"mind-poisoning": "^0.1"}` and call `$context->
 | Relationship `relation`, `note`, `best`, `worst` | The NPC's sentiment seed texts for that person |
 | `chimInteractionState()` (AI interaction on) | The NPC's own AI switch |
 | `lock_profile` | The same NPC profile lock |
-| Plugin ledger, INIT fence and restore policy | `npcData` rewinds with saves; the plugin's tables are rewound on `save.loaded` and keyed by event and owner, so nothing is judged twice. Work a load discarded is not applied |
+| Plugin ledger, INIT fence and restore policy | `npcData` rewinds with saves; the plugin's tables are rewound on `save.loaded` and keyed by event and owner, so nothing is judged twice. Work a load discarded is not applied, and a judgment written after the loaded save was made leaves the history on that load, because the restored opinions do not hold it |
 | `mindPoisoningEvaluateReflection()` (v1) and `mindPoisoningEvaluateReflectionReply()` (v2) | The `reflection` service (version 2; one line is v1) |
 | Written-evidence API v1 and the `eventlog` `written_evidence_v1` source | The `written_evidence` service, fed by Sealed Fates' `letter_read` event |
 | Sealed Fates gift helper | Sealed Fates' `written_evidence` service, `confirmedPlayerGift()` |
@@ -84,6 +87,7 @@ Other plugins list `"suggests": {"mind-poisoning": "^0.1"}` and call `$context->
 
 - Opinions are this plugin's own. CHIM's core features do not read them; other plugins can, through the `opinions` service.
 - The AI switch, profile lock and sentiment seed are read from chim's NPC table, because the plugin API has no reader for them. A future chim that renames those columns makes the check fail closed (nothing is judged) and the notes empty.
-- A reflection's lines must be among the reflecting NPC's 100 newest spoken lines when the worker runs, and a letter's exposure event among the recipient's 100 newest events.
+- A reflection's lines must be among the 100 newest dialogue lines the reflecting NPC was present for (from any speaker) when the worker runs, and a letter's exposure event among the recipient's 100 newest events.
+- A gossip judgment the worker wrote after a save was made is lost when that save is loaded, as the NPC's opinions rewind. The line is not judged again; its row leaves the history. A reflection or letter can be submitted again.
 - The model may still mistake ordinary words for names, and its judgments are unverified.
 - Uninstalling with **Delete data** removes the tables and the opinions saved on NPCs.

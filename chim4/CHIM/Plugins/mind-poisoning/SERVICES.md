@@ -1,6 +1,6 @@
 # Mind Poisoning services (CHIM plugin API 1.x)
 
-Plugin `mind-poisoning` (CHIM port of Mind Poisoning 0.1.32). Contract revision **2**.
+Plugin `mind-poisoning` (CHIM port of Mind Poisoning 0.1.32). Contract revision **4**.
 
 Mind Poisoning offers three plugin services. They replace the CHIM (Legacy) PHP functions
 `mindPoisoningEvaluateReflection()` (reflection API v1), `mindPoisoningEvaluateReflectionReply()` (v2) and the
@@ -48,6 +48,8 @@ written-evidence API v1 (`writtenEvidenceCapability/Status/enqueue/evaluate`).
   write happen later in that worker (usually within seconds).
 - `submit()` is idempotent: the same registration or document returns the existing claim with its current status,
   also after the worker finished it or when two identical calls run at once. It never causes a second judgment.
+  The one exception: when a loaded save removed the claim (`status()` answers `unknown`), a new `submit()` is a new
+  claim.
 - Results never contain dialogue, letter text, prompts or model prose; `changes` carries only ids, names and numbers.
 
 Statuses used by `submit()` and `status()`:
@@ -60,7 +62,7 @@ Statuses used by `submit()` and `status()`:
 | `skipped` | Valid but nothing to judge (`no_subjects`, `plugin_paused`, `interaction_off`, `profile_locked`, `line_rewound`, ...) |
 | `invalid` | Refused: bad shape, wrong scope, source mismatch, the model's answer was refused (`reason` says which) |
 | `failed` | Model or storage failure; not retried automatically |
-| `unknown` | `status()` only: no such claim (never submitted, or a loaded save rewound it) |
+| `unknown` | `status()` only: no such claim (never submitted, or a loaded save removed it, see below) |
 
 ## `reflection` service (version 2)
 
@@ -105,14 +107,15 @@ What Mind Poisoning checks (the CHIM version of the legacy checks):
 - In `submit()`: exact shape and limits (`registration_invalid`, `too_many_lines`), active playthrough
   (`scope_stale`), Evaluate Gossip on (`plugin_paused`, status `skipped`), and that no line was registered before
   (`line_already_registered`, status `invalid`; one line counts in one reflection only).
-- In the worker, before the model: every line is among the actor's 100 newest spoken lines, spoken by the actor,
-  with the same SHA-256 (`source_unmatched`, `source_mismatch`); the lines still stand after save loads
-  (`line_rewound`); joined text (one space) at most 2,000 code points and 8,000 bytes (`too_large`); the actor is a
-  registered, living NPC with AI on (`interaction_off`) and no profile lock (`profile_locked`); 1 to 8 people named
-  (`no_subjects` skipped, `too_many_subjects` invalid).
+- In the worker, before the model: every line is among the 100 newest dialogue lines the actor was present for
+  (from any speaker, so a busy scene shortens the window), spoken by the actor, with the same SHA-256
+  (`source_unmatched`, `source_mismatch`); joined text (one space) at most 2,000 code points and 8,000 bytes
+  (`too_large`); the actor is a registered, living NPC with AI on (`interaction_off`) and no profile lock
+  (`profile_locked`); 1 to 8 people named (`no_subjects` skipped, `too_many_subjects` invalid).
 - After the model: the answer passes the strict judgment parser (reason = the parser's code); Evaluate Gossip is
-  still on; the lines still stand; every subject still has the same name (`subject_stale`); AI and lock are
-  re-checked. Then the opinions are written to the actor's NPC data, with the same −5..+5 and type rules as gossip.
+  still on; the same playthrough is still active and the lines still stand (`line_rewound`, skipped); every subject
+  still has the same name (`subject_stale`); AI and lock are re-checked. Then the opinions are written to the
+  actor's NPC data, with the same −5..+5 and type rules as gossip.
 
 Timing: register after the **last** line of the reflection was spoken (for example in `dialogue.line.spoken` for
 the final line, or `dialogue.reply.completed` once you have all the line events). Lines must be spoken before
@@ -165,8 +168,20 @@ and recipient returns the existing claim; with another event or recipient it is 
 `document_identity_conflict`. A new exposure needs a new `document_id`.
 
 Checks in the worker: the exposure event is among the recipient's 100 newest events and lists the recipient
-(`source_unmatched`); it still stands (`line_rewound`); recipient AI on and no profile lock; the sender NPC exists
-(`sender_unmatched`); third parties are found in the body by the same name rules as gossip; at most 8 subjects.
+(`source_unmatched`); recipient AI on and no profile lock; the sender NPC exists (`sender_unmatched`); third parties
+are found in the body by the same name rules as gossip; at most 8 subjects. After the model, the same re-checks as
+for reflections, including `line_rewound`.
+
+## Saves and loads (both services)
+
+- A load to before the claim's submit removes the claim, with its lines or document binding: `status()` answers
+  `unknown`. So a line or exposure that a load discarded before the worker ran ends as `unknown`, never as
+  `line_rewound`.
+- `line_rewound` (`skipped`) comes only after the model call, when the active playthrough changed while the model
+  was answering.
+- An `applied` claim whose opinion write the loaded save does not hold (the worker wrote it after the save was made)
+  is removed on that load too, because the NPC's restored opinions no longer contain it. `status()` then answers
+  `unknown`, and the same registration or document can be submitted again.
 
 **Gift proof (Sealed Fates).** When a letter has attachments and `sender.kind` is `player`, Mind Poisoning asks the
 producer, and only the producer, whether the gift is real. Mind Poisoning lists `chim-sealed-fates` (`"*"`) in its
