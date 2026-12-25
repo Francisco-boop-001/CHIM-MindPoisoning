@@ -1,0 +1,92 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Dwemer-Dynamics/CHIM/dev/client/docs/plugins/plugin.schema.json",
+  "id": "mind-poisoning",
+  "name": "Mind Poisoning",
+  "version": "0.1.0",
+  "description": "BETA CANDIDATE port of Mind Poisoning 0.1.32: gossip, praise and slander that NPCs hear can change how the listener feels about the person discussed. Opinions follow saves and show in that NPC's prompts. Offers reflection, written-evidence and opinion services to other plugins.",
+  "authors": [{"name": "Francisco Estaba", "url": "https://github.com/Francisco-boop-001"}],
+  "homepage": "https://github.com/Francisco-boop-001/CHIM-MindPoisoning",
+
+  "api": "^1.0",
+  "suggests": {"chim-sealed-fates": "*"},
+
+  "entry": "MindPoisoning\\MindPoisoningPlugin",
+  "autoload": {"psr-4": {"MindPoisoning\\": "src/"}},
+
+  "hooks": [
+    "dialogue.line.spoken",
+    "dialogue.context.sections",
+    "save.loaded",
+    "playthrough.deleted"
+  ],
+
+  "settings": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "label": "Evaluate Gossip",
+      "description": "Judge heard lines for opinion changes. Off pauses new judgments; saved opinions stay and still show in prompts.",
+      "group": "General"
+    },
+    "judgment_connector": {
+      "type": "llm_connector",
+      "default": 0,
+      "label": "Judgment Model",
+      "description": "The model that judges each heard line. Global uses the dialogue connector. Each judged line is one extra model call.",
+      "group": "General"
+    },
+    "player_gossip": {
+      "type": "boolean",
+      "default": true,
+      "label": "Judge The Player's Words",
+      "description": "The NPC the player speaks to may change its opinion of the people the player names.",
+      "group": "Sources"
+    },
+    "npc_gossip": {
+      "type": "boolean",
+      "default": true,
+      "label": "Judge NPC Conversations",
+      "description": "When one NPC speaks to another, the listener may change its opinion of the people named.",
+      "group": "Sources"
+    },
+    "overhearing_enabled": {
+      "type": "boolean",
+      "default": false,
+      "label": "Include Overhearing NPCs",
+      "description": "Up to four other NPCs who were present for an NPC-to-NPC line are judged in the same model call. More than four skips the overhearers.",
+      "group": "Sources"
+    },
+    "type_changes": {
+      "type": "boolean",
+      "default": true,
+      "label": "Allow Relationship Type Changes",
+      "description": "The model may also change the listener's relationship type toward a subject, such as neutral to suspicious, when the line clearly supports it.",
+      "group": "Opinions"
+    },
+    "show_in_prompts": {
+      "type": "boolean",
+      "default": true,
+      "label": "Show Opinions In NPC Prompts",
+      "description": "Each NPC's prompt lists its strongest opinions, marked as shaped by hearsay.",
+      "group": "Opinions"
+    },
+    "prompt_opinions": {
+      "type": "integer",
+      "default": 8,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "label": "Opinions Per Prompt",
+      "description": "The most opinions one NPC prompt lists, strongest first.",
+      "group": "Opinions",
+      "visible_if": {"setting": "show_in_prompts", "equals": true}
+    }
+  },
+
+  "workers": {
+    "evaluate": {"interval_seconds": 30}
+  },
+
+  "page": {"title": "Mind Poisoning", "url": "web/index.php", "icon": "🦙"},
+  "npc_tab": {"title": "Opinions", "url": "web/npc.php", "icon": "🦙"}
+}

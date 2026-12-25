@@ -80,6 +80,15 @@ For Mind Poisoning through MO2, launch Skyrim through MO2 with CHIM connected an
 
 CHIM stores relationship data on the server. A separate Skyrim save or MO2 profile does not isolate that database, and removing a plugin does not undo its stored data. Use a separate CHIM server/database for testing.
 
+## CHIM
+
+An optional Mind Poisoning port for the new CHIM plugin system (CHIM 4.0.0 Beta) lives in [`chim4/`](chim4/CHIM/Plugins/mind-poisoning/README.md). It is a separate BETA CANDIDATE plugin; everything above still applies to CHIM (Legacy).
+
+- **CHIM:** no release contains the CHIM build yet. Until one ships, get this repository's files (GitHub **Code** > **Download ZIP**) and install only the contents of its `chim4/` folder (`CHIM/Plugins/mind-poisoning/`) as one MO2 or Vortex mod. CHIM uploads and enables it when Skyrim connects. Settings are in CHIM menu > **Plugins** or on the server's **Server Plugins** page. Until then, CHIM's **Server Plugins** page may show the newest CHIM (Legacy) release as this plugin's latest version; those release files are for CHIM (Legacy).
+- **CHIM (Legacy):** unchanged. Use the releases and install routes above.
+
+Pick the one that matches your server; the two packages are not interchangeable. The port covers player and NPC gossip, optional overhearing, relationship types, a read-only page with search and export, and Private Conversation reflections and Sealed Fates letters through CHIM plugin services. Intimacy arrangements are not ported; the [port README](chim4/CHIM/Plugins/mind-poisoning/README.md) lists the differences. The llama has been informed and is pretending not to care.
+
 ## Support
 
 For Mind Poisoning, open CHIM Plugin Manager → Plugin Page → Logs → Download filtered plugin log. For Private Conversation, follow its [tagged logging guide](https://github.com/Francisco-boop-001/CHIM-PrivateConversation/blob/private_conversation-v0.1.16/docs/logging-revision-2.md); for Sworn & Scorned, follow its [tagged guide](https://github.com/Francisco-boop-001/CHIM-SwornAndScorned/blob/sworn_and_scorned-v0.1.5/README.md). Each plugin has its own logging instructions.

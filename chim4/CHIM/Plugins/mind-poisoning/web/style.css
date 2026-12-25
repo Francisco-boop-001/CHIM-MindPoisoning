@@ -1,0 +1,34 @@
+/* Mind Poisoning page styles. The pages sit inside chim's page shell, so they style only their own section. */
+.mind-poisoning table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.mind-poisoning th,
+.mind-poisoning td {
+    padding: 4px 8px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid currentColor;
+}
+
+.mind-poisoning__judgment + .mind-poisoning__judgment {
+    margin-top: 4px;
+}
+
+.mind-poisoning__empty,
+.mind-poisoning__note {
+    opacity: 0.7;
+}
+
+.mind-poisoning__paused {
+    font-weight: bold;
+}
+
+.mind-poisoning__filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: center;
+    margin: 8px 0;
+}
