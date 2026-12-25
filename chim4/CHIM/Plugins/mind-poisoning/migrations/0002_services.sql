@@ -16,11 +16,13 @@ ALTER TABLE evaluations ADD COLUMN job JSONB;
 
 CREATE INDEX evaluations_jobs ON evaluations (status, id) WHERE job IS NOT NULL;
 
--- One spoken line counts in one reflection only.
+-- One spoken line counts in one reflection only. text_sha256 stays after the worker drops the job, so a repeated
+-- submit() can still be matched to its claim.
 CREATE TABLE reflection_lines (
     playthrough_id TEXT NOT NULL,
     actor_id INTEGER NOT NULL,
     event_id BIGINT NOT NULL,
+    text_sha256 TEXT NOT NULL,
     final_event_id BIGINT NOT NULL,
     gamets BIGINT NOT NULL,
     PRIMARY KEY (playthrough_id, actor_id, event_id)

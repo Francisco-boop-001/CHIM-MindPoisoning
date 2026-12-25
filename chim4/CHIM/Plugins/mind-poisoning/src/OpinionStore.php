@@ -67,50 +67,56 @@ final class OpinionStore
      */
     public function apply(int $ownerId, array $changes, int $gamets, int $eventId): ?array
     {
-        $data = $this->context->npcData($ownerId);
-        $opinions = self::validOpinions($data['opinions'] ?? null);
-        $results = [];
-        $changed = false;
-        foreach ($changes as $change) {
-            $token = $change['subject'];
-            $before = self::relation($opinions, $token);
-            $after = max(-100, min(100, $before['aff'] + $change['delta']));
-            $typeTo = $before['type'];
-            $typeKept = null;
-            if ($change['type_to'] !== null && $change['type_to'] !== $before['type']) {
-                $typeKept = self::typePreservationReason($before['type'], $change['type_to']);
-                $typeTo = $typeKept === null ? $change['type_to'] : $before['type'];
-            }
-            $results[] = [
-                'subject' => $token,
-                'before' => $before['aff'],
-                'after' => $after,
-                'type_from' => $before['type'],
-                'type_to' => $typeTo,
-                'type_kept' => $typeKept,
-            ];
-            if ($after === $before['aff'] && $typeTo === $before['type']) {
-                continue;
-            }
-            $opinions[$token] = [
-                'name' => $change['name'],
-                'affinity' => $after,
-                'type' => $typeTo,
-                'updated_gamets' => $gamets,
-                'event_id' => $eventId,
-            ];
-            $changed = true;
-        }
-        if (!$changed) {
-            return $results;
-        }
-        if (count($opinions) > self::MAX_SUBJECTS) {
-            uasort($opinions, static fn (array $a, array $b): int => $b['updated_gamets'] <=> $a['updated_gamets']);
-            $opinions = array_slice($opinions, 0, self::MAX_SUBJECTS, true);
-        }
-        $data['opinions'] = $opinions;
+        $database = $this->context->database();
 
-        return $this->context->setNpcData($ownerId, $data) ? $results : null;
+        // The gossip judge and the evaluate worker run in separate processes: one read-merge-write per owner at a time.
+        return $database->transactional(function () use ($database, $ownerId, $changes, $gamets, $eventId): ?array {
+            $database->fetchOne('SELECT pg_advisory_xact_lock(hashtext(?))', ['mind-poisoning:opinions:' . $ownerId]);
+            $data = $this->context->npcData($ownerId);
+            $opinions = self::validOpinions($data['opinions'] ?? null);
+            $results = [];
+            $changed = false;
+            foreach ($changes as $change) {
+                $token = $change['subject'];
+                $before = self::relation($opinions, $token);
+                $after = max(-100, min(100, $before['aff'] + $change['delta']));
+                $typeTo = $before['type'];
+                $typeKept = null;
+                if ($change['type_to'] !== null && $change['type_to'] !== $before['type']) {
+                    $typeKept = self::typePreservationReason($before['type'], $change['type_to']);
+                    $typeTo = $typeKept === null ? $change['type_to'] : $before['type'];
+                }
+                $results[] = [
+                    'subject' => $token,
+                    'before' => $before['aff'],
+                    'after' => $after,
+                    'type_from' => $before['type'],
+                    'type_to' => $typeTo,
+                    'type_kept' => $typeKept,
+                ];
+                if ($after === $before['aff'] && $typeTo === $before['type']) {
+                    continue;
+                }
+                $opinions[$token] = [
+                    'name' => $change['name'],
+                    'affinity' => $after,
+                    'type' => $typeTo,
+                    'updated_gamets' => $gamets,
+                    'event_id' => $eventId,
+                ];
+                $changed = true;
+            }
+            if (!$changed) {
+                return $results;
+            }
+            if (count($opinions) > self::MAX_SUBJECTS) {
+                uasort($opinions, static fn (array $a, array $b): int => $b['updated_gamets'] <=> $a['updated_gamets']);
+                $opinions = array_slice($opinions, 0, self::MAX_SUBJECTS, true);
+            }
+            $data['opinions'] = $opinions;
+
+            return $this->context->setNpcData($ownerId, $data) ? $results : null;
+        });
     }
 
     /**

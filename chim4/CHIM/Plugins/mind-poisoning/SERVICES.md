@@ -46,14 +46,15 @@ written-evidence API v1 (`writtenEvidenceCapability/Status/enqueue/evaluate`).
 - `submit()` is cheap and safe in any handler, including filters the game waits on: it validates the shape, writes
   one claim row and wakes Mind Poisoning's `evaluate` worker. It never calls a model. The model call and the opinion
   write happen later in that worker (usually within seconds).
-- `submit()` is idempotent: the same registration or document returns the existing claim, never a second judgment.
+- `submit()` is idempotent: the same registration or document returns the existing claim with its current status,
+  also after the worker finished it or when two identical calls run at once. It never causes a second judgment.
 - Results never contain dialogue, letter text, prompts or model prose; `changes` carries only ids, names and numbers.
 
 Statuses used by `submit()` and `status()`:
 
 | `status` | Meaning |
 |---|---|
-| `queued` | Accepted; the worker has not finished it yet |
+| `queued` | Accepted; the worker has not finished it yet (waiting or being judged) |
 | `applied` | Judged; at least one opinion or type changed |
 | `unchanged` | Judged; every judgment was zero or kept |
 | `skipped` | Valid but nothing to judge (`no_subjects`, `plugin_paused`, `interaction_off`, `profile_locked`, `line_rewound`, ...) |

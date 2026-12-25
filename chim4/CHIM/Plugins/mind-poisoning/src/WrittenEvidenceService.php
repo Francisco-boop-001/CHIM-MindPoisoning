@@ -74,18 +74,9 @@ final class WrittenEvidenceService
         if ($this->context->setting('enabled') !== true) {
             return self::answer('skipped', 'plugin_paused', null);
         }
-        $database = $this->context->database();
-        $bound = $database->fetchOne(
-            'SELECT event_id, recipient_id FROM ' . $database->table('written_documents') . ' WHERE playthrough_id = ? AND document_id = ?',
-            [$playthroughId, $documentId],
-        );
-        if ($bound !== null) {
-            if ((int) $bound['event_id'] !== $envelope['event_id'] || (int) $bound['recipient_id'] !== $envelope['recipient_id']) {
-                return self::answer('invalid', 'document_identity_conflict', null);
-            }
-            $row = $this->row($playthroughId, $envelope['event_id'], $envelope['recipient_id']);
-
-            return self::answer((string) ($row['status'] ?? 'unknown'), $row['reason'] ?? null, $id);
+        $existing = $this->existingClaim($envelope, $id);
+        if ($existing !== null) {
+            return $existing;
         }
         $recipient = $this->context->core()->npcs()->get($envelope['recipient_id']);
         if ($recipient === null) {
@@ -102,6 +93,7 @@ final class WrittenEvidenceService
             return self::answer('invalid', 'sender_unmatched', null);
         }
 
+        $database = $this->context->database();
         try {
             $database->transactional(function () use ($database, $envelope, $playthrough, $recipient, $senderId, $senderName): void {
                 $bound = $database->execute(
@@ -128,7 +120,8 @@ final class WrittenEvidenceService
                 throw $refused;
             }
 
-            return self::answer('invalid', 'document_identity_conflict', null);
+            // An identical submit running at the same time may have bound the document first.
+            return $this->existingClaim($envelope, $id) ?? self::answer('invalid', 'document_identity_conflict', null);
         }
         $this->context->wakeWorker(EvaluateWorker::NAME);
 
@@ -152,7 +145,36 @@ final class WrittenEvidenceService
             return ['status' => 'unknown', 'reason' => null, 'changes' => []];
         }
 
-        return ['status' => (string) $row['status'], 'reason' => $row['reason'], 'changes' => ReflectionService::changes((string) $row['judgments'])];
+        return [
+            'status' => ReflectionService::contractStatus((string) $row['status']),
+            'reason' => $row['reason'],
+            'changes' => ReflectionService::changes((string) $row['judgments']),
+        ];
+    }
+
+    /**
+     * Returns the answer for a document already bound: the same event and recipient get the existing claim, another
+     * one document_identity_conflict. Null when the document is not bound yet.
+     *
+     * @param array<string, mixed> $envelope
+     * @return array{status: string, reason: string|null, evidence_id: string|null}|null
+     */
+    private function existingClaim(array $envelope, string $id): ?array
+    {
+        $database = $this->context->database();
+        $bound = $database->fetchOne(
+            'SELECT event_id, recipient_id FROM ' . $database->table('written_documents') . ' WHERE playthrough_id = ? AND document_id = ?',
+            [$envelope['playthrough_id'], $envelope['document_id']],
+        );
+        if ($bound === null) {
+            return null;
+        }
+        if ((int) $bound['event_id'] !== $envelope['event_id'] || (int) $bound['recipient_id'] !== $envelope['recipient_id']) {
+            return self::answer('invalid', 'document_identity_conflict', null);
+        }
+        $row = $this->row($envelope['playthrough_id'], $envelope['event_id'], $envelope['recipient_id']);
+
+        return self::answer(ReflectionService::contractStatus((string) ($row['status'] ?? 'unknown')), $row['reason'] ?? null, $id);
     }
 
     /**

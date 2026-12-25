@@ -154,9 +154,11 @@ PROMPT;
             return;
         }
 
+        // Only lines from before the reflection: the worker runs later, when newer lines may be stored.
+        $firstLine = min(array_keys($lineIds));
         $history = [];
         foreach ($spoken as $eventId => $line) {
-            if (isset($lineIds[$eventId]) || count($history) === self::HISTORY_LINES) {
+            if ($eventId >= $firstLine || count($history) === self::HISTORY_LINES) {
                 continue;
             }
             $history[] = [

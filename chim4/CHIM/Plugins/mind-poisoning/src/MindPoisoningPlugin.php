@@ -51,7 +51,8 @@ final class MindPoisoningPlugin implements PluginInterface
         $registrar->route('GET', 'interactions', static fn (PluginRoute $route) => new ApiResponse(200, [
             'interactions' => self::recent($context, (int) ($route->query['limit'] ?? 50), (int) ($route->query['listener'] ?? 0), self::filters($route->query)),
         ]));
-        // The diagnostic export: the page's fixed fields for up to 1,000 rows, without dialogue or letter text.
+        // The diagnostic export: the page's fixed fields for up to 1,000 rows, without dialogue or letter text or
+        // excerpts of them. Judgments keep the model's short reason, as the page shows it.
         $registrar->route('GET', 'export', static fn (PluginRoute $route) => new ApiResponse(200, [
             'plugin' => 'mind-poisoning',
             'version' => $context->version(),
@@ -124,7 +125,8 @@ final class MindPoisoningPlugin implements PluginInterface
 
     /**
      * Returns the newest evaluations of the active playthrough, optionally of one listener and filtered, for the
-     * routes and pages. q matches the speaker, the listener or a judged person by name, without case.
+     * routes and pages. q matches the speaker, the listener or a judged person by name, without case. The stored
+     * evidence excerpts (exact words of the line or letter) are left out.
      *
      * @param array{q: string, status: string, source: string}|null $filters
      * @return list<array<string, mixed>>
@@ -164,7 +166,10 @@ final class MindPoisoningPlugin implements PluginInterface
         );
 
         return array_map(static function (array $row): array {
-            $row['judgments'] = json_decode((string) $row['judgments'], true) ?: [];
+            $row['judgments'] = array_map(
+                static fn (mixed $judgment): mixed => is_array($judgment) ? array_diff_key($judgment, ['evidence' => true]) : $judgment,
+                json_decode((string) $row['judgments'], true) ?: [],
+            );
 
             return $row;
         }, $rows);

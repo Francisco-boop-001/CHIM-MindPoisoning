@@ -37,7 +37,7 @@ Other plugins list `"suggests": {"mind-poisoning": "^0.1"}` and call `$context->
 | `written_evidence` | 1 | `version()`, `capability()`, `submit($envelope)` (`written_evidence_v1`), `status($playthroughId, $documentId)` |
 | `opinions` | 1 | `version()`, `opinionsOf($npcId)`, `relation($npcId, 'player' or 'npc:<id>')` |
 
-`submit()` never calls a model and is safe in any hook: it checks the shape, claims the work once and wakes the **evaluate** worker, which checks the source against chim's stored lines or events and makes the model call. Results hold ids, names and numbers, never dialogue or letter text. A letter body is kept only until the worker finishes; up to 160 bytes of evidence per judgment stay, as for gossip.
+`submit()` never calls a model and is safe in any hook: it checks the shape, claims the work once and wakes the **evaluate** worker, which checks the source against chim's stored lines or events and makes the model call. Results hold ids, names and numbers, never dialogue or letter text. A letter body is kept only until the worker finishes; up to 160 bytes of evidence per judgment stay, as for gossip. The page, the routes and the export leave that evidence out.
 
 ## Settings
 

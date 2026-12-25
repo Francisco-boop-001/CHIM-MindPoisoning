@@ -68,11 +68,9 @@ final class ReflectionService
         if ($this->context->setting('enabled') !== true) {
             return self::answer('skipped', 'plugin_paused', null);
         }
-        $existing = $this->row($playthroughId, $actorId, $final['event_id']);
+        $existing = $this->existingClaim($playthroughId, $actorId, $lines, $id);
         if ($existing !== null) {
-            return $existing['source_kind'] === 'reflection' && json_decode((string) $existing['job_lines'], true) === $lines
-                ? self::answer((string) $existing['status'], $existing['reason'], $id)
-                : self::answer('invalid', 'line_already_registered', null);
+            return $existing;
         }
         $actor = $this->context->core()->npcs()->get($actorId);
         if ($actor === null) {
@@ -98,8 +96,8 @@ final class ReflectionService
                 foreach ($lines as $line) {
                     $claimed = $database->execute(
                         'INSERT INTO ' . $database->table('reflection_lines')
-                            . ' (playthrough_id, actor_id, event_id, final_event_id, gamets) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-                        [$playthroughId, $actorId, $line['event_id'], $final['event_id'], $playthrough['gamets']],
+                            . ' (playthrough_id, actor_id, event_id, text_sha256, final_event_id, gamets) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                        [$playthroughId, $actorId, $line['event_id'], $line['text_sha256'], $final['event_id'], $playthrough['gamets']],
                     );
                     if ($claimed !== 1) {
                         throw new RuntimeException('line_already_registered');
@@ -111,7 +109,8 @@ final class ReflectionService
                 throw $refused;
             }
 
-            return self::answer('invalid', 'line_already_registered', null);
+            // An identical submit running at the same time may have claimed it first.
+            return $this->existingClaim($playthroughId, $actorId, $lines, $id) ?? self::answer('invalid', 'line_already_registered', null);
         }
         $this->context->wakeWorker(EvaluateWorker::NAME);
 
@@ -134,7 +133,7 @@ final class ReflectionService
         }
 
         return [
-            'status' => (string) $row['status'],
+            'status' => self::contractStatus((string) $row['status']),
             'reason' => $row['reason'],
             'ref' => $row['ref'],
             'changes' => self::changes((string) $row['judgments']),
@@ -168,11 +167,49 @@ final class ReflectionService
     }
 
     /**
+     * Maps a stored status to the contract's: a claim the worker has not finished (pending or running) is queued.
+     */
+    public static function contractStatus(string $stored): string
+    {
+        return in_array($stored, ['pending', 'running'], true) ? 'queued' : $stored;
+    }
+
+    /**
      * @return array{status: string, reason: string|null, reflection_id: string|null}
      */
     private static function answer(string $status, ?string $reason, ?string $id): array
     {
         return ['status' => $status, 'reason' => $reason, 'reflection_id' => $id];
+    }
+
+    /**
+     * Returns the answer for a claim already stored on the final line: the same registration gets the existing claim,
+     * anything else line_already_registered. Null when no claim is stored there.
+     *
+     * @param list<array{event_id: int, text_sha256: string}> $lines
+     * @return array{status: string, reason: string|null, reflection_id: string|null}|null
+     */
+    private function existingClaim(string $playthroughId, int $actorId, array $lines, string $id): ?array
+    {
+        $final = $lines[count($lines) - 1]['event_id'];
+        $existing = $this->row($playthroughId, $actorId, $final);
+        if ($existing === null) {
+            return null;
+        }
+        // The worker drops the job when it finishes, so the registered lines are read from reflection_lines.
+        $database = $this->context->database();
+        $stored = array_map(
+            static fn (array $line): array => ['event_id' => (int) $line['event_id'], 'text_sha256' => (string) $line['text_sha256']],
+            $database->fetchAll(
+                'SELECT event_id, text_sha256 FROM ' . $database->table('reflection_lines')
+                    . ' WHERE playthrough_id = ? AND actor_id = ? AND final_event_id = ? ORDER BY event_id',
+                [$playthroughId, $actorId, $final],
+            ),
+        );
+
+        return $existing['source_kind'] === 'reflection' && $stored === $lines
+            ? self::answer(self::contractStatus((string) $existing['status']), $existing['reason'], $id)
+            : self::answer('invalid', 'line_already_registered', null);
     }
 
     /**
@@ -183,7 +220,7 @@ final class ReflectionService
         $database = $this->context->database();
 
         return $database->fetchOne(
-            "SELECT source_kind, status, reason, ref, judgments, job->'lines' AS job_lines FROM " . $database->table('evaluations')
+            'SELECT source_kind, status, reason, ref, judgments FROM ' . $database->table('evaluations')
                 . ' WHERE event_id = ? AND listener_id = ? AND playthrough_id = ?',
             [$finalEventId, $actorId, $playthroughId],
         );
