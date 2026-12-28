@@ -7,7 +7,7 @@ use Chim\Managers\PluginManager\ManifestReader;
 use Chim\Managers\PluginManager\PluginHookCheck;
 
 $manifest = (new ManifestReader())->read($pluginRoot, 'mind-poisoning');
-if ($manifest->id !== 'mind-poisoning' || $manifest->version !== '0.2.0-beta.1') {
+if ($manifest->id !== 'mind-poisoning' || $manifest->version !== '0.2.0-beta.2') {
     throw new RuntimeException('The candidate manifest identity or version is incorrect.');
 }
 

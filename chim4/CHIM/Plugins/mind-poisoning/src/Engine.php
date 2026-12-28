@@ -270,8 +270,8 @@ final class Engine
         try {
             $controls = $this->bridge->controls();
             $scope = $this->bridge->scope();
-            if ($controls === null || !$controls['enabled'] || $scope === null
-                || $scope['playthroughId'] !== $turn->playthroughId) {
+            if ($controls === null || !$controls['enabled'] || !$controls['injectPromptSection']
+                || $scope === null || $scope['playthroughId'] !== $turn->playthroughId) {
                 return [];
             }
 

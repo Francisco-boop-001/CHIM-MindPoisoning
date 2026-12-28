@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 PLUGIN_ID = "mind-poisoning"
-VERSION = "0.2.0-beta.1"
+VERSION = "0.2.0-beta.2"
 FORBIDDEN_SUFFIXES = {".dll", ".esp", ".esl", ".esm", ".pex", ".psc"}
 
 

@@ -2,8 +2,14 @@
   "$schema": "https://raw.githubusercontent.com/Dwemer-Dynamics/CHIM/dev/client/docs/plugins/plugin.schema.json",
   "id": "mind-poisoning",
   "name": "Mind Poisoning",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0-beta.2",
   "description": "Updates a listener's native CHIM 4 feelings from eligible spoken gossip and registered self-reflections.",
+  "authors": [
+    {
+      "name": "Francisco-boop-001"
+    }
+  ],
+  "homepage": "https://github.com/Francisco-boop-001/CHIM-MindPoisoning",
   "api": "^1.0",
   "php": ">=8.3",
   "entry": "DramaLlama\\MindPoisoning4\\MindPoisoningPlugin",
@@ -42,6 +48,12 @@
       "default": false,
       "label": "Allow Proven Overhearing",
       "description": "Let present NPCs beyond the addressed listener also evaluate heard gossip."
+    },
+    "inject_prompt_section": {
+      "type": "boolean",
+      "default": true,
+      "label": "Inject NPC Feelings In Prompt",
+      "description": "Add Mind Poisoning's NPC-to-NPC feelings section to dialogue prompts. Turn off if another plugin (such as BGL Sentiments Bridge) already injects native NPC sentiments."
     },
     "llm_connector": {
       "type": "llm_connector",

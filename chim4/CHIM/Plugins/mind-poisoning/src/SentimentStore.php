@@ -155,7 +155,7 @@ final class SentimentStore
                     }
 
                     $latest = NpcSentimentDAO::latest($playthroughId, $ownerId, $targetId);
-                    $state = $this->baseState($config, $playthroughId, $targetKind, $sourceEventId, $gamets, $gametm, $latest);
+                    $state = $this->baseState($config, $playthroughId, $latest);
                     $atGamets = max($gamets, (int) ($latest['cursor_gamets'] ?? 0));
                     $before = SentimentEngine::vectorAt($state, $atGamets, $parameters);
                     $appliedResult = self::applyDelta($before, $rawDelta);
@@ -190,13 +190,14 @@ final class SentimentStore
 
                     $mpIds = self::appliedIdsOf($state);
                     $mpIds[] = $judgmentId;
+                    $mpIds = self::normalizeIds($mpIds);
+                    $mpDeltas = self::appliedDeltasOf($state);
+                    $mpDeltas[$judgmentId] = $effectiveDelta;
                     $state['anchor'] = ['vector' => $appliedResult['after'], 'gamets' => $atGamets];
                     $state['interactions'] = (int) ($state['interactions'] ?? 0) + 1;
                     $state['mp_applied_ids'] = $mpIds;
-                    // For NPC targets, cursor tracks the latest applied event; for Player, preserve Core's cursor.
-                    if ($targetKind === 'npc') {
-                        $state['cursor']['event'] = ['id' => $sourceEventId, 'gamets' => $gamets, 'gametm' => $gametm];
-                    }
+                    $state['mp_applied_deltas'] = self::pruneDeltasToIds($mpDeltas, $mpIds);
+                    // Preserve $state['cursor'] for both Player and NPC targets so Core and BSB never skip unsettled events.
 
                     NpcSentiment::append([
                         'playthrough_id' => $playthroughId,
@@ -205,7 +206,7 @@ final class SentimentStore
                         'cursor_gamets' => $atGamets,
                         'cursor_gametm' => $gametm,
                         'cursor_event_id' => $sourceEventId,
-                        'cursor_diary_id' => null,
+                        'cursor_diary_id' => $latest['cursor_diary_id'] ?? null,
                         'state' => $state,
                         'vector' => SentimentEngine::vectorAt($state, $atGamets, $parameters),
                         'labels' => SentimentEngine::labelsAt($state, $atGamets, $gametm, $parameters),
@@ -407,6 +408,26 @@ final class SentimentStore
     }
 
     /**
+     * Pure helper identifying snapshots that carry non-MP evaluations (e.g. bgl-sentiments-bridge).
+     *
+     * Note: SentimentEngine::initialState() sets cursor.diary.id = 0 when no diary has been scanned,
+     * so only a positive diary ID counts as diary history.
+     *
+     * @param array<string, mixed> $state
+     */
+    public static function hasNonMpHistory(array $state): bool
+    {
+        if (($state['bsb_evaluated'] ?? false) === true) {
+            return true;
+        }
+        if ((int) ($state['interactions'] ?? 0) > count(self::appliedIdsOf($state))) {
+            return true;
+        }
+
+        return (int) ($state['cursor']['diary']['id'] ?? 0) > 0;
+    }
+
+    /**
      * Pure helper applying signed deltas clamped to [0, 100].
      *
      * @param array<string, int> $vector
@@ -552,7 +573,7 @@ final class SentimentStore
         foreach ($npcRows as $row) {
             $targetId = (int) $row['target_character_id'];
             $seenTargets[$targetId] = true;
-            $expectedIds = array_column($surviving['npc:' . $targetId] ?? [], 'id');
+            $expectedIds = self::normalizeIds(array_column($surviving['npc:' . $targetId] ?? [], 'id'));
             $actualIds = self::appliedIdsOf($row['state']);
             if ($actualIds !== $expectedIds) {
                 return true;
@@ -568,7 +589,7 @@ final class SentimentStore
         }
 
         // Check Player pair.
-        $expectedPlayerIds = array_column($surviving['player'] ?? [], 'id');
+        $expectedPlayerIds = self::normalizeIds(array_column($surviving['player'] ?? [], 'id'));
         $latestPlayer = NpcSentiment::latestTowardPlayer($playthroughId, $ownerId);
         $actualPlayerIds = $latestPlayer === null ? [] : self::appliedIdsOf($latestPlayer['state']);
         if ($actualPlayerIds !== $expectedPlayerIds) {
@@ -604,10 +625,18 @@ final class SentimentStore
 
         foreach ($targets as $targetId) {
             $rows = $surviving['npc:' . $targetId] ?? [];
-            $expectedIds = array_column($rows, 'id');
+            $expectedIds = self::normalizeIds(array_column($rows, 'id'));
             $existing = $existingByTarget[$targetId] ?? null;
             $actualIds = $existing === null ? [] : self::appliedIdsOf($existing['state']);
             if ($existing !== null && $actualIds === $expectedIds) {
+                continue;
+            }
+
+            // Mixed/external snapshot (e.g. bgl-sentiments-bridge): never replace or delete.
+            if ($existing !== null && self::hasNonMpHistory($existing['state'])) {
+                if ($this->reconcileMixedNpcPair($playthroughId, $ownerId, $targetId, $existing, $rows, $actualIds, $expectedIds, $parameters)) {
+                    $changed = true;
+                }
                 continue;
             }
 
@@ -642,11 +671,11 @@ final class SentimentStore
             }
 
             $mpIds = [];
+            $mpDeltas = [];
             $appliedAny = false;
             foreach ($rows as $row) {
-                $eventCursor = ['id' => $row['source_event_id'], 'gamets' => $row['source_gamets'], 'gametm' => $row['source_gametm']];
                 if ($state === null) {
-                    $state = SentimentEngine::initialState($eventCursor);
+                    $state = SentimentEngine::initialState(SentimentManager::backfillStart($config, $playthroughId));
                 }
                 $atGamets = max($row['source_gamets'], (int) ($state['anchor']['gamets'] ?? 0));
                 $before = SentimentEngine::vectorAt($state, $atGamets, $parameters);
@@ -657,8 +686,8 @@ final class SentimentStore
                 }
                 $state['anchor'] = ['vector' => $applied['after'], 'gamets' => $atGamets];
                 $state['interactions'] = (int) ($state['interactions'] ?? 0) + 1;
-                $state['cursor']['event'] = $eventCursor;
                 $mpIds[] = $row['id'];
+                $mpDeltas[$row['id']] = $applied['effective'];
                 $appliedAny = true;
                 $lastCursor = ['id' => $row['source_event_id'], 'gamets' => $atGamets, 'gametm' => $row['source_gametm']];
             }
@@ -672,8 +701,10 @@ final class SentimentStore
             if ($state === null || $lastCursor === null) {
                 continue;
             }
+            $mpIds = self::normalizeIds($mpIds);
             if ($mpIds !== []) {
                 $state['mp_applied_ids'] = $mpIds;
+                $state['mp_applied_deltas'] = self::pruneDeltasToIds($mpDeltas, $mpIds);
             }
 
             NpcSentiment::replace([
@@ -695,13 +726,112 @@ final class SentimentStore
         return $changed;
     }
 
+    /**
+     * Reconciles a mixed/external NPC snapshot incrementally without deleting or resetting non-MP history.
+     *
+     * @param array<string, mixed> $existing
+     * @param list<array{id: int, source_event_id: int, source_gamets: int, source_gametm: int, delta: array<string, int>}> $rows
+     * @param list<int> $actualIds
+     * @param list<int> $expectedIds
+     */
+    private function reconcileMixedNpcPair(
+        string $playthroughId,
+        int $ownerId,
+        int $targetId,
+        array $existing,
+        array $rows,
+        array $actualIds,
+        array $expectedIds,
+        SentimentParameters $parameters,
+    ): bool {
+        $prunedIds = array_values(array_diff($actualIds, $expectedIds));
+        $missingRows = array_values(array_filter(
+            $rows,
+            static fn (array $r): bool => !in_array($r['id'], $actualIds, true)
+        ));
+
+        $state = $existing['state'];
+        $mpIds = $actualIds;
+        $mpDeltas = self::appliedDeltasOf($state);
+        $cursorGamets = (int) $existing['cursor_gamets'];
+        $cursorGametm = (int) $existing['cursor_gametm'];
+        $cursorEventId = $existing['cursor_event_id'] ?? null;
+        $cursorDiaryId = $existing['cursor_diary_id'] ?? null;
+
+        if ($prunedIds !== []) {
+            $prunedSet = array_fill_keys($prunedIds, true);
+            $mpIds = array_values(array_filter($mpIds, static fn (int $id): bool => !isset($prunedSet[$id])));
+            $negDelta = [];
+            foreach ($prunedIds as $pid) {
+                foreach ($mpDeltas[$pid] ?? [] as $dim => $val) {
+                    $negDelta[$dim] = ($negDelta[$dim] ?? 0) - $val;
+                }
+                unset($mpDeltas[$pid]);
+            }
+            if ($negDelta !== [] && is_array($state['anchor'] ?? null)) {
+                $atPrune = max($cursorGamets, (int) ($state['anchor']['gamets'] ?? 0));
+                $current = SentimentEngine::vectorAt($state, $atPrune, $parameters);
+                $reverted = self::applyDelta($current, $negDelta);
+                $state['anchor'] = ['vector' => $reverted['after'], 'gamets' => $atPrune];
+            }
+            $state['interactions'] = max(0, (int) ($state['interactions'] ?? 0) - count($prunedIds));
+        }
+
+        $appliedAny = false;
+        foreach ($missingRows as $row) {
+            $atGamets = max($row['source_gamets'], (int) ($state['anchor']['gamets'] ?? 0), $cursorGamets);
+            $before = SentimentEngine::vectorAt($state, $atGamets, $parameters);
+            $applied = self::applyDelta($before, $row['delta']);
+            if ($applied['effective'] === []) {
+                $this->markJudgmentNoop($row['id']);
+                continue;
+            }
+            $state['anchor'] = ['vector' => $applied['after'], 'gamets' => $atGamets];
+            $state['interactions'] = (int) ($state['interactions'] ?? 0) + 1;
+            $mpIds[] = $row['id'];
+            $mpDeltas[$row['id']] = $applied['effective'];
+            $appliedAny = true;
+            $cursorEventId = $row['source_event_id'];
+            $cursorGamets = $atGamets;
+            $cursorGametm = $row['source_gametm'];
+        }
+
+        if ($prunedIds === [] && !$appliedAny) {
+            return false;
+        }
+
+        $mpIds = self::normalizeIds($mpIds);
+        if ($mpIds === []) {
+            unset($state['mp_applied_ids'], $state['mp_applied_deltas']);
+        } else {
+            $state['mp_applied_ids'] = $mpIds;
+            $state['mp_applied_deltas'] = self::pruneDeltasToIds($mpDeltas, $mpIds);
+        }
+
+        NpcSentiment::append([
+            'playthrough_id' => $playthroughId,
+            'source_character_id' => $ownerId,
+            'target_character_id' => $targetId,
+            'cursor_gamets' => $cursorGamets,
+            'cursor_gametm' => $cursorGametm,
+            'cursor_event_id' => $cursorEventId,
+            'cursor_diary_id' => $cursorDiaryId,
+            'state' => $state,
+            'vector' => SentimentEngine::vectorAt($state, $cursorGamets, $parameters),
+            'labels' => SentimentEngine::labelsAt($state, $cursorGamets, $cursorGametm, $parameters),
+            'evaluations' => (int) $state['interactions'],
+        ]);
+
+        return true;
+    }
+
     private function reconcilePlayerPair(string $playthroughId, int $ownerId, ConfigManager $config, SentimentParameters $parameters): bool
     {
         if (SentimentRecalculation::status($playthroughId, $ownerId) !== null) {
             return false;
         }
         $rows = $this->survivingAppliedByPair($playthroughId, $ownerId)['player'] ?? [];
-        $expectedIds = array_column($rows, 'id');
+        $expectedIds = self::normalizeIds(array_column($rows, 'id'));
         $latest = NpcSentiment::latestTowardPlayer($playthroughId, $ownerId);
         $actualIds = $latest === null ? [] : self::appliedIdsOf($latest['state']);
         if ($actualIds === $expectedIds) {
@@ -719,30 +849,40 @@ final class SentimentStore
                 $rebuilt = SentimentEngine::initialState(SentimentManager::backfillStart($config, $playthroughId));
                 $lastCursor = null;
                 $mpIds = [];
+                $mpDeltas = [];
                 foreach ($rows as $row) {
                     $atGamets = max($row['source_gamets'], (int) ($rebuilt['anchor']['gamets'] ?? 0));
                     $before = SentimentEngine::vectorAt($rebuilt, $atGamets, $parameters);
                     $applied = self::applyDelta($before, $row['delta']);
+                    if ($applied['effective'] === []) {
+                        $this->markJudgmentNoop($row['id']);
+                        continue;
+                    }
                     $rebuilt['anchor'] = ['vector' => $applied['after'], 'gamets' => $atGamets];
                     $rebuilt['interactions'] = (int) ($rebuilt['interactions'] ?? 0) + 1;
                     $mpIds[] = $row['id'];
+                    $mpDeltas[$row['id']] = $applied['effective'];
                     $lastCursor = ['id' => $row['source_event_id'], 'gamets' => $atGamets, 'gametm' => $row['source_gametm']];
                 }
-                $rebuilt['mp_applied_ids'] = $mpIds;
-                NpcSentiment::replace([
-                    'playthrough_id' => $playthroughId,
-                    'source_character_id' => $ownerId,
-                    'target_character_id' => null,
-                    'cursor_gamets' => $lastCursor['gamets'],
-                    'cursor_gametm' => $lastCursor['gametm'],
-                    'cursor_event_id' => $lastCursor['id'],
-                    'cursor_diary_id' => null,
-                    'state' => $rebuilt,
-                    'vector' => SentimentEngine::vectorAt($rebuilt, $lastCursor['gamets'], $parameters),
-                    'labels' => SentimentEngine::labelsAt($rebuilt, $lastCursor['gamets'], $lastCursor['gametm'], $parameters),
-                    'evaluations' => (int) $rebuilt['interactions'],
-                ]);
-                return true;
+                if ($lastCursor !== null) {
+                    $mpIds = self::normalizeIds($mpIds);
+                    $rebuilt['mp_applied_ids'] = $mpIds;
+                    $rebuilt['mp_applied_deltas'] = self::pruneDeltasToIds($mpDeltas, $mpIds);
+                    NpcSentiment::replace([
+                        'playthrough_id' => $playthroughId,
+                        'source_character_id' => $ownerId,
+                        'target_character_id' => null,
+                        'cursor_gamets' => $lastCursor['gamets'],
+                        'cursor_gametm' => $lastCursor['gametm'],
+                        'cursor_event_id' => $lastCursor['id'],
+                        'cursor_diary_id' => null,
+                        'state' => $rebuilt,
+                        'vector' => SentimentEngine::vectorAt($rebuilt, $lastCursor['gamets'], $parameters),
+                        'labels' => SentimentEngine::labelsAt($rebuilt, $lastCursor['gamets'], $lastCursor['gametm'], $parameters),
+                        'evaluations' => (int) $rebuilt['interactions'],
+                    ]);
+                    return true;
+                }
             }
 
             // Mixed Core+MP history or zero surviving MP rows: let Core cleanly recalculate surviving history.
@@ -762,6 +902,7 @@ final class SentimentStore
             ? $latest['state']
             : SentimentEngine::initialState(SentimentManager::backfillStart($config, $playthroughId));
         $mpIds = $actualIds;
+        $mpDeltas = self::appliedDeltasOf($state);
         $lastCursor = null;
         $appliedAny = false;
         foreach ($missing as $row) {
@@ -775,13 +916,16 @@ final class SentimentStore
             $state['anchor'] = ['vector' => $applied['after'], 'gamets' => $atGamets];
             $state['interactions'] = (int) ($state['interactions'] ?? 0) + 1;
             $mpIds[] = $row['id'];
+            $mpDeltas[$row['id']] = $applied['effective'];
             $appliedAny = true;
             $lastCursor = ['id' => $row['source_event_id'], 'gamets' => $atGamets, 'gametm' => $row['source_gametm']];
         }
         if (!$appliedAny || $lastCursor === null) {
             return false;
         }
+        $mpIds = self::normalizeIds($mpIds);
         $state['mp_applied_ids'] = $mpIds;
+        $state['mp_applied_deltas'] = self::pruneDeltasToIds($mpDeltas, $mpIds);
         NpcSentiment::append([
             'playthrough_id' => $playthroughId,
             'source_character_id' => $ownerId,
@@ -789,7 +933,7 @@ final class SentimentStore
             'cursor_gamets' => $lastCursor['gamets'],
             'cursor_gametm' => $lastCursor['gametm'],
             'cursor_event_id' => $lastCursor['id'],
-            'cursor_diary_id' => null,
+            'cursor_diary_id' => $latest['cursor_diary_id'] ?? null,
             'state' => $state,
             'vector' => SentimentEngine::vectorAt($state, $lastCursor['gamets'], $parameters),
             'labels' => SentimentEngine::labelsAt($state, $lastCursor['gamets'], $lastCursor['gametm'], $parameters),
@@ -867,20 +1011,13 @@ final class SentimentStore
     private function baseState(
         ConfigManager $config,
         string $playthroughId,
-        string $targetKind,
-        int $sourceEventId,
-        int $gamets,
-        int $gametm,
         ?array $latest,
     ): array {
         if ($latest !== null && is_array($latest['state'] ?? null)) {
             return $latest['state'];
         }
-        $start = $targetKind === 'player'
-            ? SentimentManager::backfillStart($config, $playthroughId)
-            : ['id' => $sourceEventId, 'gamets' => $gamets, 'gametm' => $gametm];
 
-        return SentimentEngine::initialState($start);
+        return SentimentEngine::initialState(SentimentManager::backfillStart($config, $playthroughId));
     }
 
     /** @param array<string, mixed> $state @return list<int> */
@@ -897,7 +1034,70 @@ final class SentimentStore
             }
         }
 
-        return $ids;
+        return self::normalizeIds($ids);
+    }
+
+    /** @param list<int> $ids @return list<int> */
+    private static function normalizeIds(array $ids): array
+    {
+        $set = [];
+        foreach ($ids as $id) {
+            if (is_int($id) && $id > 0) {
+                $set[$id] = true;
+            }
+        }
+        $normalized = array_keys($set);
+        sort($normalized, SORT_NUMERIC);
+
+        return $normalized;
+    }
+
+    /** @param array<string, mixed> $state @return array<int, array<string, int>> */
+    private static function appliedDeltasOf(array $state): array
+    {
+        $raw = $state['mp_applied_deltas'] ?? null;
+        if (!is_array($raw)) {
+            return [];
+        }
+        $result = [];
+        foreach ($raw as $rawId => $rawDelta) {
+            $id = is_int($rawId) ? $rawId : (is_string($rawId) && ctype_digit($rawId) ? (int) $rawId : 0);
+            if ($id < 1 || !is_array($rawDelta)) {
+                continue;
+            }
+            $clean = [];
+            foreach ($rawDelta as $dim => $val) {
+                if (is_string($dim) && is_int($val) && $val !== 0) {
+                    $clean[$dim] = $val;
+                }
+            }
+            if ($clean !== []) {
+                ksort($clean, SORT_STRING);
+                $result[$id] = $clean;
+            }
+        }
+        ksort($result, SORT_NUMERIC);
+
+        return $result;
+    }
+
+    /**
+     * @param array<int, array<string, int>> $deltas
+     * @param list<int> $ids
+     * @return array<int, array<string, int>>
+     */
+    private static function pruneDeltasToIds(array $deltas, array $ids): array
+    {
+        $keep = array_fill_keys($ids, true);
+        $pruned = [];
+        foreach ($deltas as $id => $delta) {
+            if (isset($keep[$id]) && $delta !== []) {
+                $pruned[$id] = $delta;
+            }
+        }
+        ksort($pruned, SORT_NUMERIC);
+
+        return $pruned;
     }
 
     private static function pairKey(string $targetKind, ?int $targetId): string

@@ -29,20 +29,25 @@ class NativeBridge
         return $this->context;
     }
 
-    /** @return array{enabled: bool, overhearing: bool}|null */
+    /** @return array{enabled: bool, overhearing: bool, injectPromptSection: bool}|null */
     public function controls(): ?array
     {
         try {
             $enabled = $this->context->setting('enabled');
             $overhearing = $this->context->setting('overhearing');
+            $injectPromptSection = $this->context->setting('inject_prompt_section');
         } catch (Throwable) {
             return null;
         }
-        if (!is_bool($enabled) || !is_bool($overhearing)) {
+        if (!is_bool($enabled) || !is_bool($overhearing) || !is_bool($injectPromptSection)) {
             return null;
         }
 
-        return ['enabled' => $enabled, 'overhearing' => $overhearing];
+        return [
+            'enabled' => $enabled,
+            'overhearing' => $overhearing,
+            'injectPromptSection' => $injectPromptSection,
+        ];
     }
 
     /** @return array{playthroughId: string, sessionId: ?string, controlRevision: int}|null */
