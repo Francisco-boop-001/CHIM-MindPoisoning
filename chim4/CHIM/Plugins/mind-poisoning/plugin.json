@@ -1,0 +1,53 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Dwemer-Dynamics/CHIM/dev/client/docs/plugins/plugin.schema.json",
+  "id": "mind-poisoning",
+  "name": "Mind Poisoning",
+  "version": "0.2.0-beta.1",
+  "description": "Updates a listener's native CHIM 4 feelings from eligible spoken gossip and registered self-reflections.",
+  "api": "^1.0",
+  "php": ">=8.3",
+  "entry": "DramaLlama\\MindPoisoning4\\MindPoisoningPlugin",
+  "autoload": {
+    "psr-4": {
+      "DramaLlama\\MindPoisoning4\\": "src/"
+    }
+  },
+  "hooks": [
+    "dialogue.context.sections",
+    "dialogue.prompt.messages",
+    "dialogue.line.spoken",
+    "save.loaded",
+    "playthrough.deleted"
+  ],
+  "event_types": {
+    "solo_reflection": {
+      "description": "Internal reflection anchor recorded when another plugin asks Mind Poisoning to evaluate a direct solo reflection.",
+      "visible_to_npcs": false
+    }
+  },
+  "workers": {
+    "native-reconcile": {
+      "interval_seconds": 60
+    }
+  },
+  "settings": {
+    "enabled": {
+      "type": "boolean",
+      "default": false,
+      "label": "Enable Mind Poisoning",
+      "description": "Let eligible listeners update their native feelings from claims they hear."
+    },
+    "overhearing": {
+      "type": "boolean",
+      "default": false,
+      "label": "Allow Proven Overhearing",
+      "description": "Let present NPCs beyond the addressed listener also evaluate heard gossip."
+    },
+    "llm_connector": {
+      "type": "llm_connector",
+      "default": 0,
+      "label": "Mind Poisoning Model",
+      "description": "Choose the model for claim judgments. Zero uses CHIM's dialogue connector."
+    }
+  }
+}
